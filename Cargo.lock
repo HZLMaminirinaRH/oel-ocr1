@@ -168,6 +168,9 @@ dependencies = [
 [[package]]
 name = "oel-ocr-eval"
 version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
 
 [[package]]
 name = "png"

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditCounts {
@@ -93,6 +94,8 @@ pub fn edit_counts<T: PartialEq>(reference: &[T], hypothesis: &[T]) -> EditCount
 }
 
 pub fn cer(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
     let ref_chars: Vec<char> = reference.chars().collect();
     let hyp_chars: Vec<char> = hypothesis.chars().collect();
     if ref_chars.is_empty() {
@@ -102,6 +105,8 @@ pub fn cer(reference: &str, hypothesis: &str) -> f64 {
 }
 
 pub fn wer(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
     let ref_words: Vec<&str> = reference.split_whitespace().collect();
     let hyp_words: Vec<&str> = hypothesis.split_whitespace().collect();
     if ref_words.is_empty() {
@@ -132,14 +137,16 @@ pub fn d_esp(reference: &str, hypothesis: &str) -> isize {
 }
 
 pub fn evaluate_line(reference: &str, hypothesis: &str) -> LineEvaluation {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
     let ref_chars: Vec<char> = reference.chars().collect();
     let hyp_chars: Vec<char> = hypothesis.chars().collect();
     LineEvaluation {
-        cer: cer(reference, hypothesis),
-        wer: wer(reference, hypothesis),
-        cer_sans_esp: cer_sans_esp(reference, hypothesis),
-        d_mots: d_mots(reference, hypothesis),
-        d_esp: d_esp(reference, hypothesis),
+        cer: cer(&reference, &hypothesis),
+        wer: wer(&reference, &hypothesis),
+        cer_sans_esp: cer_sans_esp(&reference, &hypothesis),
+        d_mots: d_mots(&reference, &hypothesis),
+        d_esp: d_esp(&reference, &hypothesis),
         edit_distance: levenshtein(&ref_chars, &hyp_chars),
         edits: edit_counts(&ref_chars, &hyp_chars),
     }
@@ -450,5 +457,32 @@ mod debug_protocol_tests {
         );
         assert!(ins_ev.d_mots > 0);
         assert!(ins_ev.d_esp > 0);
+    }
+}
+
+#[cfg(test)]
+mod unicode_regression_tests {
+    use super::*;
+
+    #[test]
+    fn cer_treats_canonically_equivalent_unicode_as_equal() {
+        assert_eq!(cer("é", "e\u{301}"), 0.0);
+
+        let ev = evaluate_line("é", "e\u{301}");
+        assert_eq!(ev.cer, 0.0);
+        assert_eq!(ev.edit_distance, 0);
+        assert_eq!(
+            ev.edits,
+            EditCounts {
+                insertions: 0,
+                deletions: 0,
+                substitutions: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn wer_treats_canonically_equivalent_unicode_as_equal() {
+        assert_eq!(wer("é", "e\u{301}"), 0.0);
     }
 }

@@ -11,3 +11,4 @@ categories = ["text-processing", "algorithms"]
 exclude = ["assets/*.raw", "*.weights", "data/*"]
 
 [dependencies]
+unicode-normalization = "0.1"
