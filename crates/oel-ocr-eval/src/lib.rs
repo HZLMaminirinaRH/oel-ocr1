@@ -1,6 +1,14 @@
 use std::collections::HashMap;
-use unicode_normalization::UnicodeNormalization;
 
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+#[cfg(feature = "unicode")]
+use unicode_normalization::UnicodeNormalization;
+#[cfg(feature = "unicode")]
+use unicode_segmentation::UnicodeSegmentation;
+
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditCounts {
     pub insertions: usize,
@@ -8,6 +16,7 @@ pub struct EditCounts {
     pub substitutions: usize,
 }
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineEvaluation {
     pub cer: f64,
@@ -94,8 +103,6 @@ pub fn edit_counts<T: PartialEq>(reference: &[T], hypothesis: &[T]) -> EditCount
 }
 
 pub fn cer(reference: &str, hypothesis: &str) -> f64 {
-    let reference: String = reference.nfc().collect();
-    let hypothesis: String = hypothesis.nfc().collect();
     let ref_chars: Vec<char> = reference.chars().collect();
     let hyp_chars: Vec<char> = hypothesis.chars().collect();
     if ref_chars.is_empty() {
@@ -105,8 +112,6 @@ pub fn cer(reference: &str, hypothesis: &str) -> f64 {
 }
 
 pub fn wer(reference: &str, hypothesis: &str) -> f64 {
-    let reference: String = reference.nfc().collect();
-    let hypothesis: String = hypothesis.nfc().collect();
     let ref_words: Vec<&str> = reference.split_whitespace().collect();
     let hyp_words: Vec<&str> = hypothesis.split_whitespace().collect();
     if ref_words.is_empty() {
@@ -137,8 +142,6 @@ pub fn d_esp(reference: &str, hypothesis: &str) -> isize {
 }
 
 pub fn evaluate_line(reference: &str, hypothesis: &str) -> LineEvaluation {
-    let reference: String = reference.nfc().collect();
-    let hypothesis: String = hypothesis.nfc().collect();
     let ref_chars: Vec<char> = reference.chars().collect();
     let hyp_chars: Vec<char> = hypothesis.chars().collect();
     LineEvaluation {
@@ -150,6 +153,24 @@ pub fn evaluate_line(reference: &str, hypothesis: &str) -> LineEvaluation {
         edit_distance: levenshtein(&ref_chars, &hyp_chars),
         edits: edit_counts(&ref_chars, &hyp_chars),
     }
+}
+
+/// Évalue un lot de paires (référence, hypothèse) en conservant leur ordre.
+/// Sans feature `parallel`, l'exécution est séquentielle.
+#[cfg(feature = "parallel")]
+pub fn evaluate_lines(pairs: &[(&str, &str)]) -> Vec<LineEvaluation> {
+    pairs
+        .par_iter()
+        .map(|(reference, hypothesis)| evaluate_line(reference, hypothesis))
+        .collect()
+}
+
+#[cfg(not(feature = "parallel"))]
+pub fn evaluate_lines(pairs: &[(&str, &str)]) -> Vec<LineEvaluation> {
+    pairs
+        .iter()
+        .map(|(reference, hypothesis)| evaluate_line(reference, hypothesis))
+        .collect()
 }
 
 /// Fusionne les identifiants consécutifs identiques puis retire `blank_id`.
@@ -238,12 +259,24 @@ where
     if t_steps == 0 || num_classes == 0 || beam_width == 0 || blank_id >= num_classes {
         return Err("Paramètres invalides pour beam_decode_ids_with_penalties".to_string());
     }
-    if log_probs.len() != t_steps * num_classes {
+    if !repeat_penalty.is_finite() || !spaced_repeat_penalty.is_finite() {
+        return Err("Les pénalités doivent être finies".to_string());
+    }
+    let expected_len = t_steps
+        .checked_mul(num_classes)
+        .ok_or_else(|| "Dimensions de log_probs trop grandes".to_string())?;
+    if log_probs.len() != expected_len {
         return Err(format!(
             "Dimension incohérente pour log_probs : attendu {}, reçu {}",
-            t_steps * num_classes,
+            expected_len,
             log_probs.len()
         ));
+    }
+    if log_probs
+        .iter()
+        .any(|&score| score.is_nan() || score == f64::INFINITY)
+    {
+        return Err("log_probs ne doit contenir ni NaN ni +inf".to_string());
     }
 
     let mut beams = vec![BeamHyp {
@@ -386,11 +419,55 @@ mod extended_tests {
             beam_decode_ids_with_penalties(&log_probs, 2, 3, 2, 0, 0.3, 0.4, |id| id == 2).unwrap();
         assert_eq!(decoded, vec![1]);
 
+        // Deux symboles identiques sans blank se réduisent à un seul symbole.
+        let repeated = beam_decode_ids_with_penalties(
+            &[-100.0, 0.0, -100.0, -100.0, 0.0, -100.0],
+            2,
+            3,
+            4,
+            0,
+            0.0,
+            0.0,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(repeated, vec![1]);
+
+        // Un blank entre deux symboles identiques permet de conserver la répétition.
+        let separated = beam_decode_ids_with_penalties(
+            &[
+                -100.0, 0.0, -100.0, 0.0, -100.0, -100.0, -100.0, 0.0, -100.0,
+            ],
+            3,
+            3,
+            4,
+            0,
+            0.0,
+            0.0,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(separated, vec![1, 1]);
+
         let err = beam_decode_ids_with_penalties(&[], 0, 3, 2, 0, 0.3, 0.4, |_| false);
         assert!(err.is_err());
 
         let err_len = beam_decode_ids_with_penalties(&[-1.0; 5], 2, 3, 2, 0, 0.3, 0.4, |_| false);
         assert!(err_len.is_err());
+
+        assert!(
+            beam_decode_ids_with_penalties(&[f64::NAN], 1, 1, 1, 0, 0.0, 0.0, |_| false).is_err()
+        );
+        assert!(
+            beam_decode_ids_with_penalties(&[f64::INFINITY], 1, 1, 1, 0, 0.0, 0.0, |_| false)
+                .is_err()
+        );
+        assert!(
+            beam_decode_ids_with_penalties(&[0.0], 1, 1, 1, 0, f64::NAN, 0.0, |_| false).is_err()
+        );
+        assert!(
+            beam_decode_ids_with_penalties(&[], usize::MAX, 2, 1, 0, 0.0, 0.0, |_| false).is_err()
+        );
     }
 
     #[test]
@@ -465,24 +542,308 @@ mod unicode_regression_tests {
     use super::*;
 
     #[test]
-    fn cer_treats_canonically_equivalent_unicode_as_equal() {
-        assert_eq!(cer("é", "e\u{301}"), 0.0);
-
+    fn default_metrics_do_not_normalize_unicode() {
+        assert!(cer("é", "e\u{301}") > 0.0);
+        assert!(wer("é", "e\u{301}") > 0.0);
         let ev = evaluate_line("é", "e\u{301}");
-        assert_eq!(ev.cer, 0.0);
-        assert_eq!(ev.edit_distance, 0);
-        assert_eq!(
-            ev.edits,
-            EditCounts {
-                insertions: 0,
-                deletions: 0,
-                substitutions: 0,
-            }
-        );
+        assert!(ev.cer > 0.0);
+        assert!(ev.edit_distance > 0);
+    }
+}
+
+#[cfg(feature = "unicode")]
+pub fn cer_nfc(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
+    cer(&reference, &hypothesis)
+}
+
+#[cfg(feature = "unicode")]
+pub fn wer_nfc(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
+    wer(&reference, &hypothesis)
+}
+
+#[cfg(feature = "unicode")]
+pub fn evaluate_line_nfc(reference: &str, hypothesis: &str) -> LineEvaluation {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
+    evaluate_line(&reference, &hypothesis)
+}
+
+#[cfg(feature = "unicode")]
+pub fn cer_graphemes(reference: &str, hypothesis: &str) -> f64 {
+    let reference: Vec<&str> = reference.graphemes(true).collect();
+    let hypothesis: Vec<&str> = hypothesis.graphemes(true).collect();
+    if reference.is_empty() {
+        return if hypothesis.is_empty() { 0.0 } else { 1.0 };
+    }
+    levenshtein(&reference, &hypothesis) as f64 / reference.len() as f64
+}
+
+/// CER en graphèmes après normalisation NFC.
+#[cfg(feature = "unicode")]
+pub fn cer_graphemes_nfc(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
+    cer_graphemes(&reference, &hypothesis)
+}
+
+#[cfg(feature = "unicode")]
+pub fn wer_graphemes(reference: &str, hypothesis: &str) -> f64 {
+    let reference: Vec<Vec<&str>> = reference
+        .split_whitespace()
+        .map(|word| word.graphemes(true).collect())
+        .collect();
+    let hypothesis: Vec<Vec<&str>> = hypothesis
+        .split_whitespace()
+        .map(|word| word.graphemes(true).collect())
+        .collect();
+    if reference.is_empty() {
+        return if hypothesis.is_empty() { 0.0 } else { 1.0 };
+    }
+    levenshtein(&reference, &hypothesis) as f64 / reference.len() as f64
+}
+
+/// WER en graphèmes après normalisation NFC.
+#[cfg(feature = "unicode")]
+pub fn wer_graphemes_nfc(reference: &str, hypothesis: &str) -> f64 {
+    let reference: String = reference.nfc().collect();
+    let hypothesis: String = hypothesis.nfc().collect();
+    wer_graphemes(&reference, &hypothesis)
+}
+
+#[cfg(all(test, feature = "unicode"))]
+mod unicode_feature_tests {
+    use super::*;
+
+    #[test]
+    fn nfc_metrics_treat_canonically_equivalent_text_as_equal() {
+        assert_eq!(cer_nfc("é", "e\u{301}"), 0.0);
+        assert_eq!(wer_nfc("é", "e\u{301}"), 0.0);
+        assert_eq!(evaluate_line_nfc("é", "e\u{301}").edit_distance, 0);
     }
 
     #[test]
-    fn wer_treats_canonically_equivalent_unicode_as_equal() {
-        assert_eq!(wer("é", "e\u{301}"), 0.0);
+    fn grapheme_metrics_count_combining_sequence_as_one_unit() {
+        assert_eq!(cer_graphemes("é", "x́"), 1.0);
+        assert_eq!(wer_graphemes("café", "café"), 0.0);
+        assert_eq!(cer_graphemes("", "é"), 1.0);
+    }
+
+    #[test]
+    fn nfc_grapheme_metrics_match_canonical_forms() {
+        assert_eq!(cer_graphemes_nfc("tiếng", "tie\u{302}\u{301}ng"), 0.0);
+        assert_eq!(
+            wer_graphemes_nfc("tiếng Việt", "tie\u{302}\u{301}ng Vie\u{302}\u{323}t"),
+            0.0
+        );
+    }
+}
+
+/// Type d'opération d'édition dans un alignement optimal.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    Insertion,
+    Suppression,
+    Substitution,
+}
+
+/// Diagnostic d'une erreur, avec les indices des deux séquences.
+/// Pour une insertion, `reference_index` et `reference` valent `None`;
+/// pour une suppression, `hypothesis_index` et `hypothesis` valent `None`.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditOperation<T> {
+    pub kind: EditKind,
+    pub reference_index: Option<usize>,
+    pub hypothesis_index: Option<usize>,
+    pub reference: Option<T>,
+    pub hypothesis: Option<T>,
+}
+
+/// Renvoie les erreurs d'un alignement optimal, dans l'ordre du texte.
+/// Les égalités de coût privilégient substitution, puis suppression, puis insertion.
+pub fn edit_script<T: PartialEq + Clone>(
+    reference: &[T],
+    hypothesis: &[T],
+) -> Vec<EditOperation<T>> {
+    let m = reference.len();
+    let n = hypothesis.len();
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(reference[i - 1] != hypothesis[j - 1]);
+            dp[i][j] = (dp[i - 1][j - 1] + cost)
+                .min(dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1);
+        }
+    }
+
+    let (mut i, mut j) = (m, n);
+    let mut edits = Vec::new();
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 {
+            let cost = usize::from(reference[i - 1] != hypothesis[j - 1]);
+            if dp[i][j] == dp[i - 1][j - 1] + cost {
+                if cost == 1 {
+                    edits.push(EditOperation {
+                        kind: EditKind::Substitution,
+                        reference_index: Some(i - 1),
+                        hypothesis_index: Some(j - 1),
+                        reference: Some(reference[i - 1].clone()),
+                        hypothesis: Some(hypothesis[j - 1].clone()),
+                    });
+                }
+                i -= 1;
+                j -= 1;
+                continue;
+            }
+        }
+        if i > 0 && dp[i][j] == dp[i - 1][j] + 1 {
+            edits.push(EditOperation {
+                kind: EditKind::Suppression,
+                reference_index: Some(i - 1),
+                hypothesis_index: None,
+                reference: Some(reference[i - 1].clone()),
+                hypothesis: None,
+            });
+            i -= 1;
+        } else if j > 0 && dp[i][j] == dp[i][j - 1] + 1 {
+            edits.push(EditOperation {
+                kind: EditKind::Insertion,
+                reference_index: None,
+                hypothesis_index: Some(j - 1),
+                reference: None,
+                hypothesis: Some(hypothesis[j - 1].clone()),
+            });
+            j -= 1;
+        }
+    }
+    edits.reverse();
+    edits
+}
+
+/// Fréquence agrégée d'une catégorie d'erreurs d'édition.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditFrequency<T> {
+    pub kind: EditKind,
+    pub reference: Option<T>,
+    pub hypothesis: Option<T>,
+    pub count: usize,
+}
+
+/// Agrège les erreurs issues de plusieurs scripts d'édition.
+/// Les substitutions conservent la paire (attendu, prédit) pour les confusions.
+pub fn aggregate_edit_scripts<T: PartialEq + Clone>(
+    scripts: impl IntoIterator<Item = Vec<EditOperation<T>>>,
+) -> Vec<EditFrequency<T>> {
+    let mut frequencies: Vec<EditFrequency<T>> = Vec::new();
+    for operation in scripts.into_iter().flatten() {
+        if let Some(entry) = frequencies.iter_mut().find(|entry| {
+            entry.kind == operation.kind
+                && entry.reference == operation.reference
+                && entry.hypothesis == operation.hypothesis
+        }) {
+            entry.count += 1;
+        } else {
+            frequencies.push(EditFrequency {
+                kind: operation.kind,
+                reference: operation.reference,
+                hypothesis: operation.hypothesis,
+                count: 1,
+            });
+        }
+    }
+    frequencies
+}
+
+#[cfg(test)]
+mod edit_script_tests {
+    use super::*;
+
+    #[test]
+    fn edit_script_reports_kinds_indices_and_values() {
+        let edits = edit_script(&['a', 'b', 'c'], &['a', 'x', 'c', '!']);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].kind, EditKind::Substitution);
+        assert_eq!(edits[0].reference_index, Some(1));
+        assert_eq!(edits[0].hypothesis_index, Some(1));
+        assert_eq!(edits[0].reference, Some('b'));
+        assert_eq!(edits[0].hypothesis, Some('x'));
+        assert_eq!(edits[1].kind, EditKind::Insertion);
+        assert_eq!(edits[1].reference_index, None);
+        assert_eq!(edits[1].hypothesis_index, Some(3));
+        assert_eq!(edits[1].hypothesis, Some('!'));
+
+        let deletion = edit_script(&['a', 'b'], &['a']);
+        assert_eq!(deletion.len(), 1);
+        assert_eq!(deletion[0].kind, EditKind::Suppression);
+        assert_eq!(deletion[0].reference_index, Some(1));
+        assert_eq!(deletion[0].reference, Some('b'));
+        assert_eq!(deletion[0].hypothesis_index, None);
+    }
+}
+
+#[cfg(test)]
+mod edit_aggregation_tests {
+    use super::*;
+
+    #[test]
+    fn aggregates_edit_frequencies_and_confusions() {
+        let scripts = vec![
+            edit_script(&['a', 'b'], &['x', 'b', '!']),
+            edit_script(&['a'], &['x']),
+            edit_script(&['c'], &['y']),
+            edit_script(&['b'], &[]),
+        ];
+        let frequencies = aggregate_edit_scripts(scripts);
+        assert!(frequencies.iter().any(|f| {
+            f.kind == EditKind::Substitution
+                && f.reference == Some('a')
+                && f.hypothesis == Some('x')
+                && f.count == 2
+        }));
+        assert!(frequencies.iter().any(|f| {
+            f.kind == EditKind::Substitution
+                && f.reference == Some('c')
+                && f.hypothesis == Some('y')
+                && f.count == 1
+        }));
+        assert!(frequencies.iter().any(|f| {
+            f.kind == EditKind::Insertion && f.hypothesis == Some('!') && f.count == 1
+        }));
+        assert!(frequencies.iter().any(|f| {
+            f.kind == EditKind::Suppression && f.reference == Some('b') && f.count == 1
+        }));
+    }
+}
+
+#[cfg(test)]
+mod batch_evaluation_tests {
+    use super::*;
+
+    #[test]
+    fn batch_evaluation_preserves_input_order() {
+        let pairs = [
+            ("xin chào", "xin chào"),
+            ("tiếng Việt", "tiếng Viêt"),
+            ("", "x"),
+        ];
+        let batch = evaluate_lines(&pairs);
+        assert_eq!(batch.len(), pairs.len());
+        for (actual, (reference, hypothesis)) in batch.iter().zip(pairs) {
+            assert_eq!(*actual, evaluate_line(reference, hypothesis));
+        }
     }
 }

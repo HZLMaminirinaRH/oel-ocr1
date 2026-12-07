@@ -1,6 +1,6 @@
 [package]
 name = "oel-ocr-eval"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Deterministic OCR evaluation metrics (CER, WER, edit operations) and CTC decoding primitives."
 license = "MIT"
@@ -10,5 +10,14 @@ keywords = ["ocr", "ctc", "cer", "wer", "evaluation"]
 categories = ["text-processing", "algorithms"]
 exclude = ["assets/*.raw", "*.weights", "data/*"]
 
+[features]
+default = []
+unicode = ["dep:unicode-normalization", "dep:unicode-segmentation"]
+parallel = ["dep:rayon"]
+serde = ["dep:serde"]
+
 [dependencies]
-unicode-normalization = "0.1"
+unicode-normalization = { version = "0.1", optional = true }
+unicode-segmentation = { version = "1.13.3", optional = true }
+rayon = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }

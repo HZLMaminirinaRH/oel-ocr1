@@ -10,7 +10,7 @@ Vous pouvez mentionner `oel-ocr` ou `oel-ocr-eval` pour décrire fidèlement une
 
 ## Logos et éléments visuels
 
-Les logos, icônes et éléments graphiques originaux (dont `assets/oel-logo.svg`, tracé `M38,72 -> L54,54 -> L70,36` et trois points croissants de rayons `7`, `9`, `11` sur palette or -> crème -> sépia) ne sont pas couverts par la licence du code. Tous droits sur ces éléments sont réservés à `hzlmaminirinarh@duck.com`. Leur reproduction, modification ou utilisation pour promouvoir un produit ou service nécessite une autorisation écrite préalable.
+Les logos, icônes et éléments graphiques originaux (dont `assets/oel-logo.png`, tracé `M38,72 -> L54,54 -> L70,36` et trois points croissants de rayons `7`, `9`, `11` sur palette or -> crème -> sépia) ne sont pas couverts par la licence du code. Tous droits sur ces éléments sont réservés à `hzlmaminirinarh@duck.com`. Leur reproduction, modification ou utilisation pour promouvoir un produit ou service nécessite une autorisation écrite préalable.
 
 Avant de redistribuer un élément visuel tiers, vérifiez sa licence et conservez les attributions ou avis demandés.
 
