@@ -16,11 +16,11 @@ on:
       lr:
         description: "Taux d'apprentissage initial"
         required: true
-        default: "0.01"
+        default: "0.005"
       hidden_dim:
         description: "Dimension cachée BiGRU"
         required: true
-        default: "96"
+        default: "192"
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,15 +29,37 @@ jobs:
   prepare-matrix:
     runs-on: ubuntu-latest
     outputs:
-      langs: ${{ steps.set_langs.outputs.langs }}
+      langs: ${{ steps.set_params.outputs.langs }}
+      epochs: ${{ steps.set_params.outputs.epochs }}
+      lr: ${{ steps.set_params.outputs.lr }}
+      hidden_dim: ${{ steps.set_params.outputs.hidden_dim }}
     steps:
-      - id: set_langs
+      - id: set_params
+        env:
+          INPUT_LANGUAGE: ${{ inputs.language }}
+          INPUT_EPOCHS: ${{ inputs.epochs }}
+          INPUT_LR: ${{ inputs.lr }}
+          INPUT_HIDDEN_DIM: ${{ inputs.hidden_dim }}
         run: |
-          if [ -z "${{ inputs.language }}" ] || [ "${{ inputs.language }}" = "all" ]; then
-            echo 'langs=["es","de","pl","cs","tr","vi","fr"]' >> "$GITHUB_OUTPUT"
-          else
-            echo "langs=[\"${{ inputs.language }}\"]" >> "$GITHUB_OUTPUT"
-          fi
+          language="${INPUT_LANGUAGE:-all}"
+          epochs="${INPUT_EPOCHS:-60}"
+          lr="${INPUT_LR:-0.005}"
+          hidden_dim="${INPUT_HIDDEN_DIM:-192}"
+
+          case "$language" in
+            all) langs='["es","de","pl","cs","tr","vi","fr"]' ;;
+            es|de|pl|cs|tr|vi|fr) langs=$(printf '["%s"]' "$language") ;;
+            *) echo "Langue invalide : $language" >&2; exit 1 ;;
+          esac
+          [[ "$epochs" =~ ^[1-9][0-9]*$ ]] || { echo "epochs invalide" >&2; exit 1; }
+          [[ "$hidden_dim" =~ ^[1-9][0-9]*$ ]] || { echo "hidden_dim invalide" >&2; exit 1; }
+          [[ "$lr" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || { echo "lr invalide" >&2; exit 1; }
+          awk -v value="$lr" 'BEGIN { exit !(value > 0) }' || { echo "lr doit être positif" >&2; exit 1; }
+
+          echo "langs=$langs" >> "$GITHUB_OUTPUT"
+          echo "epochs=$epochs" >> "$GITHUB_OUTPUT"
+          echo "lr=$lr" >> "$GITHUB_OUTPUT"
+          echo "hidden_dim=$hidden_dim" >> "$GITHUB_OUTPUT"
 
   train-language:
     needs: prepare-matrix
@@ -64,15 +86,14 @@ jobs:
       - name: Generate synthetic corpus and train/evaluate language model
         env:
           PREFIX: /usr
+          TRAIN_EPOCHS: ${{ needs.prepare-matrix.outputs.epochs }}
+          TRAIN_LR: ${{ needs.prepare-matrix.outputs.lr }}
+          TRAIN_HIDDEN_DIM: ${{ needs.prepare-matrix.outputs.hidden_dim }}
         run: |
           LANG="${{ matrix.lang }}"
-          if [[ -z "$LANG" || "$LANG" == "all" ]]; then LANG="de"; fi
-          EPOCHS="${{ inputs.epochs }}"
-          LR="${{ inputs.lr }}"
-          HIDDEN_DIM="${{ inputs.hidden_dim }}"
-          [[ -z "$EPOCHS" ]] && EPOCHS="60"
-          [[ -z "$LR" ]] && LR="0.005"
-          [[ -z "$HIDDEN_DIM" ]] && HIDDEN_DIM="192"
+          EPOCHS="$TRAIN_EPOCHS"
+          LR="$TRAIN_LR"
+          HIDDEN_DIM="$TRAIN_HIDDEN_DIM"
           bash scripts/gen_synth_lang.sh "$LANG"
 
           mkdir -p "runs/${LANG}"
@@ -83,7 +104,7 @@ jobs:
 
           {
             echo "## Résultats entraînement \`${LANG}\` (`train-multi`)"
-            echo "- Paramètres : \`epochs=${{ inputs.epochs }}\`, \`lr=${{ inputs.lr }}\`, \`hidden_dim=${{ inputs.hidden_dim }}\`"
+            echo "- Paramètres : \`epochs=${EPOCHS}\`, \`lr=${LR}\`, \`hidden_dim=${HIDDEN_DIM}\`"
             echo "- \`train\` : $(tail -n 1 "/tmp/eval_${LANG}_train.txt")"
             echo "- \`val\` : $(tail -n 1 "/tmp/eval_${LANG}_val.txt")"
             echo "- \`test\` : $(tail -n 1 "/tmp/eval_${LANG}_test.txt")"
@@ -92,7 +113,7 @@ jobs:
       - name: Upload evaluation reports for language
         uses: actions/upload-artifact@v5
         with:
-          name: oel-ocr-${{ matrix.lang }}-eval-hidden-${{ inputs.hidden_dim }}
+          name: oel-ocr-${{ matrix.lang }}-eval-hidden-${{ needs.prepare-matrix.outputs.hidden_dim }}
           path: |
             runs/${{ matrix.lang }}/train-eval.jsonl
             runs/${{ matrix.lang }}/val-eval.jsonl
