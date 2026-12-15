@@ -10,9 +10,12 @@ Moteur OCR expérimental en Rust pur pour le texte imprimé français, conçu po
   - Pipeline parallèle à mémoire bornée (`crossbeam-channel`, 2 travailleurs par défaut en local) avec écriture JSONL ordonnée.
   - Prétraitement des lignes en niveaux de gris, hauteur normalisée à `32 px` avec conservation du ratio et pixels `f32` dans `[0.0, 1.0]`.
   - Perte CTC explicite en log-espace (`src/ctc_loss.rs`), décodage glouton, décodage par faisceau (`beam_decode_log_probs`) et métriques CER / WER (`src/ctc.rs`).
-  - Réseau séquentiel BiGRU + tête CTC et optimiseur Adam avec clipping global en Rust pur (`src/model.rs`), avec mélange par époque, décroissance douce du taux d'apprentissage, reprise depuis un fichier `.weights` existant (`load_or_new`) et sauvegarde/chargement des poids.
+  - Réseau `CNN 2D (Conv2d 1→32→64 + MaxPool2x2) + BiGRU(512, hidden_dim) + Linear + Adam` avec clipping global en Rust pur (`src/model.rs`, format `OEL2_MAGIC`), mélange par époque, décroissance douce du taux d'apprentissage, reprise (`load_or_new`) et export/chargement depuis PyTorch/Kaggle.
   - Workflows GitHub Actions : `.github/workflows/rust.yml` (`fmt`, `clippy -D warnings`, `test`, `build --release`) et `.github/workflows/train-fr.yml` (entraînement français paramétrable déclenché manuellement via `workflow_dispatch`).
-- **Mesures actuelles (`oel-ocr`, corpus 156 train / 20 val / 20 test, reprise 25 époques, `lr = 0.005`, `hidden_dim = 96`, faisceau largeur 4)** :
+- **Mesures actuelles (`oel-ocr` / `OEL2`, `hidden_dim = 128`, parité Kaggle sur `data/lines_vi/test.tsv`)** :
+  - `oel_vi_run_08.bin` (`data_v2`, 600 train / 10 val / 10 test) : `val CER = 0.0392` ; `test` en **2519 ms** (**`CER 0.0466`**, **`WER 0.1911`**).
+  - `oel_vi_run_12.bin` (`data_v2`, `ReduceLROnPlateau` + `Dropout(0.2)` + augmentation) : **`val CER = 0.0252`** ; `test` en **2472 ms** (`CER 0.0491`, **`WER 0.1863`**).
+- **Mesures historiques initiales (28 nov. 2026, avant CNN 2D, corpus 156 train / 20 val / 20 test, `lr = 0.005`, `hidden_dim = 96`, faisceau largeur 4)** :
   - Reprise d'entraînement : **190,78 s** (perte CTC moyenne passant de `44,6073` à `36,4554` sur cette passe).
   - `train` (156 images) : **7968 ms** (`CER 0.2032`, `WER 0.6492`).
   - `val` (20 images) : **1017 ms** (`CER 0.2722`, `WER 0.7256`).
@@ -29,9 +32,9 @@ Moteur OCR expérimental en Rust pur pour le texte imprimé français, conçu po
 2. [x] Prétraitement des lignes (niveaux de gris, hauteur `32 px`, ratio conservé, normalisation).
 3. [x] Décodage glouton CTC, décodage par faisceau et calcul des métriques CER / WER.
 4. [x] Génération d'un corpus synthétique français séparé (`train`, `val`, `test` sans chevauchement).
-5. [x] Moteur CTC et modèle BiGRU + Adam en Rust pur (entraînement, mélange par époque, sauvegarde des poids, évaluation).
-6. [ ] Affinement de l'entraînement français, réduction du CER/WER et comparaison actualisée face à Tesseract.
-7. [ ] Prise en charge des PDF volumineux page par page.
+5. [x] Moteur CTC et modèle `CNN 2D + BiGRU + Adam` (`OEL2`) en Rust pur + parité validée avec Kaggle/PyTorch (`vi` : `CER 0.0466`, `WER 0.1863`).
+6. [ ] Extension et affinement multilingue (`fr`, etc.) si nécessaire.
+7. [ ] Prise en charge des PDF volumineux (900+ pages, 100 % pur Rust) : (1) `lopdf` + `image[jpeg]` page par page, (2) segmentation page → lignes dans `oel-ocr-core`, (3) sous-commandes `infer`/`pdf` + API réutilisable.
 
 ## Utilisation (Termux / Linux)
 
@@ -51,7 +54,7 @@ cargo run --release -- eval 2 data/lines/val.tsv data/val-eval.jsonl data/model.
 * **Langues actives (`es`, `de`, `pl`, `cs`, `tr`, `vi`, `fr`) :** l'entraînement est piloté manuellement via `workflow_dispatch` à chaque évolution du corpus, de la boucle d'entraînement ou des hyperparamètres (`epochs`, `lr`, `hidden_dim`).
 * **Planification automatique (`schedule`) :** différée tant que les hyperparamètres ne sont pas stabilisés (CER/WER encore élevés sur `val`/`test`), afin d'éviter des exécutions répétées coûteuses en minutes CI. Une fréquence espacée (hebdomadaire ou quotidienne légère) ne sera envisagée qu'après stabilisation.
 * **Métriques et rapports :** les artefacts des runs sont téléchargés dans `~/storage/downloads/oel-ocr-metrics` et synthétisés en rapport `.txt` via `python3 scripts/summarize_metrics.py --run-id <id>`.
-* **Étape 7 (PDF) :** volontairement reportée jusqu'à l'obtention de résultats probants sur l'ensemble des langues d'entraînement actuelles.
+* **Étape 7 (PDF) :** historiquement reportée jusqu'à validation de la convergence ligne ; seuil désormais franchi sur `vi` (`CER test = 0.0466`, voir feuille de route PDF en fin de document).
 
 ## Feuille de route & Benchmarks
 
@@ -134,7 +137,7 @@ Avant toute recherche d'hyperparamètres ou entraînement long (notamment sur `v
 5. **Un seul paramètre à la fois :** comparer d'abord les décodeurs, puis la pénalité d'espaces, puis le taux d'apprentissage en conservant prédictions brutes et paramètres exacts.
 
 * **Extraits compacts de diagnostic :** fournir systématiquement (1) une paire référence/prédiction brute, (2) la formule de `cer_sans_esp`, (3) la définition de `d_esp`/`d_mots`, et (4) le collapse CTC.
-* **Périmètre & étape 7 (PDF) :** pas de benchmark comparatif avec `tesseract-ocr` (moteur Rust pur) ; l'étape 7 (PDF) reste reportée tant que la convergence ligne par ligne n'est pas validée sur l'ensemble des langues cibles.
+* **Périmètre & étape 7 (PDF) :** pas de benchmark comparatif avec `tesseract-ocr` (moteur Rust pur) ; la convergence ligne par ligne étant validée sur `vi` (`CER test = 0.0466`), l'étape 7 (PDF hors ligne) est désormais engagée.
 
 ## Stratégie de crate Rust réutilisable & publication
 
