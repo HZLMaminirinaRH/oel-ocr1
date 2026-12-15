@@ -141,3 +141,17 @@ Avant toute recherche d'hyperparamètres ou entraînement long (notamment sur `v
 * **Isolation & périmètre :** extraire des briques petites, autonomes et testables sans le reste du moteur (ex. normalisation/encodage, décodage CTC, métriques CER/WER, validation de jeux de données). Exclure poids de modèles et grands corpus du paquet publié.
 * **Qualité & reproductibilité :** fournir exemples reproductibles, tests (espaces, accents, répétitions CTC, prédictions vides), documentation des données (provenance, format, droits), métadonnées complètes dans `Cargo.toml` (description, licence, dépôt, README, mots-clés, catégories), guide méthodologique et politique de marque distincte de la licence du code.
 * **Checklist avant publication (`crates.io`) :** exécuter `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`, `cargo package --list` et `cargo publish --dry-run` avant toute publication initiale modeste avec changelog et tag Git correspondant.
+
+## Évolution validée : Architecture `OEL2` & Parité Kaggle
+
+* **Architecture pure Rust actuelle (`src/model.rs`, format `OEL2_MAGIC = 0x4F45_4C32_0000_0001`) :** le front-end historique par fenêtres 12x32 a été remplacé par `Conv2d(1, 32, 3, pad=1) + ReLU + MaxPool2x2 + Conv2d(32, 64, 3, pad=1) + ReLU + MaxPool2x2 + BiGRU(512, hidden_dim) + Linear + Adam`, tout en conservant `oel-ocr` 100 % pur Rust (zéro dépendance C/C++/Python à l'exécution).
+* **Outillage Python/Kaggle (expérimentation & conversion uniquement) :** les entraînements GPU reproductibles sur `vi` sont isolés dans `~/oel-ocr-parity/kaggle_vi/` (`torch`, `numpy`, `pillow`) avec export des checkpoints PyTorch `.pt` vers le format binaire `OEL2` (réordonnancement des portes GRU `(r, z, n)` → `(z, r, n)` et projection de l'alphabet `vi` vers `oel-ocr-core::alphabet::symbols()`).
+* **Parité mesurée sur `data/lines_vi/test.tsv` :**
+  * `oel_vi_run_08.bin` (`HIDDEN=128`, `data_v2`) : `oel-ocr eval` → **`CER moyen = 0.0466`**, **`WER moyen = 0.1911`** (parité avec PyTorch `test_cer_line_mean = 0.046441`, 8/10 lignes identiques caractère pour caractère).
+  * `oel_vi_run_12.bin` (`HIDDEN=128`, `ReduceLROnPlateau` + `Dropout(0.2)` + augmentation légère, `val_cer = 0.025210`) : `oel-ocr eval` → **`CER moyen = 0.0491`**, **`WER moyen = 0.1863`**.
+
+## Feuille de route PDF hors ligne (900+ pages, 100 % pur Rust)
+
+1. **Extraction PDF page par page en pur Rust :** ajouter `lopdf` (pur Rust) et activer `jpeg` dans `image` (décodage pur Rust) pour extraire les images embarquées page par page (mémoire constante `O(1 page)`), ainsi que le texte natif éventuel si la page n'est pas un scan.
+2. **Segmentation page → lignes (`oel-ocr-core`) :** ajouter un segmenteur pur Rust (profil de projection horizontale + découpe des lignes blanches) pour transformer chaque image de page en bandes de texte prêtes pour `preprocess_line` (`HEIGHT = 32`).
+3. **Sous-commande `infer` / `pdf` + API réutilisable :** exposer `CtcLineModel` et le pipeline PDF dans une crate réutilisable, avec une commande `oel-ocr pdf <travailleurs> <entree.pdf> <sortie.jsonl|txt> <poids.bin>` qui traite les pages en parallèle (`crossbeam-channel`) et écrit les résultats au fil de l'eau.
